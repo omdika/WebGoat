@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright © 2017 WebGoat authors
+ * SPDX-FileCopyrightText: Copyright \u00a9 2017 WebGoat authors
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 package org.owasp.webgoat.lessons.sqlinjection.advanced;
@@ -51,24 +51,28 @@ public class SqlInjectionChallenge implements AssignmentEndpoint {
     if (attackResult == null) {
 
       try (Connection connection = dataSource.getConnection()) {
-        String checkUserQuery =
-            "select userid from sql_challenge_users where userid = '" + username + "'";
-        Statement statement = connection.createStatement();
-        ResultSet resultSet = statement.executeQuery(checkUserQuery);
-
-        if (resultSet.next()) {
-          attackResult = failed(this).feedback("user.exists").feedbackArgs(username).build();
-        } else {
-          PreparedStatement preparedStatement =
-              connection.prepareStatement("INSERT INTO sql_challenge_users VALUES (?, ?, ?)");
-          preparedStatement.setString(1, username);
-          preparedStatement.setString(2, email);
-          preparedStatement.setString(3, password);
-          preparedStatement.execute();
-          attackResult =
-              informationMessage(this).feedback("user.created").feedbackArgs(username).build();
+        // Use a parameterized query to prevent SQL injection instead of concatenating user input
+        try (PreparedStatement checkStmt =
+            connection.prepareStatement("SELECT userid FROM sql_challenge_users WHERE userid = ?")) {
+          checkStmt.setString(1, username);
+          try (ResultSet resultSet = checkStmt.executeQuery()) {
+            if (resultSet.next()) {
+              attackResult = failed(this).feedback("user.exists").feedbackArgs(username).build();
+            } else {
+              try (PreparedStatement preparedStatement =
+                  connection.prepareStatement("INSERT INTO sql_challenge_users VALUES (?, ?, ?)") ) {
+                preparedStatement.setString(1, username);
+                preparedStatement.setString(2, email);
+                preparedStatement.setString(3, password);
+                preparedStatement.execute();
+                attackResult =
+                    informationMessage(this).feedback("user.created").feedbackArgs(username).build();
+              }
+            }
+          }
         }
       } catch (SQLException e) {
+        log.error("Database error while registering user: {}", e.getMessage());
         attackResult = failed(this).output("Something went wrong").build();
       }
     }
@@ -81,7 +85,13 @@ public class SqlInjectionChallenge implements AssignmentEndpoint {
         || StringUtils.isEmpty(password)) {
       return failed(this).feedback("input.invalid").build();
     }
-    if (username.length() > 250 || email.length() > 30 || password.length() > 30) {
+    // Enforce sensible maximum lengths
+    if (username.length() > 30 || email.length() > 30 || password.length() > 30) {
+      return failed(this).feedback("input.invalid").build();
+    }
+    // Enforce a whitelist of allowed characters for usernames (alphanumeric, dot, underscore, hyphen)
+    if (!username.matches("^[A-Za-z0-9._-]+$")) {
+      log.warn("Rejected username due to invalid characters: {}", username);
       return failed(this).feedback("input.invalid").build();
     }
     return null;
